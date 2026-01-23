@@ -31,8 +31,65 @@ See [my blog post](https://seanbehan.ca/posts/cf-workers-telegram-bot) for a mor
 - `npm create cloudflare@latest`
 - `npx wrangler login`
 - `npx wrangler secret put SECRET_TELEGRAM_API_TOKEN`, set it to your telegram bot token that you got from `@BotFather`
+
+### Database Setup (D1)
+
+1. **Create D1 database:**
+   ```sh
+   npx wrangler d1 create llama2
+   ```
+   This will output a `database_id`. Copy it.
+
+2. **Update `wrangler.toml`:**
+   Replace the `database_id` in the `[[d1_databases]]` section with the ID you got from step 1:
+   ```toml
+   [[d1_databases]]
+   binding = "DB"
+   database_name = "llama2"
+   database_id = "YOUR_DATABASE_ID_HERE"
+   ```
+
+3. **Run migrations:**
+   ```sh
+   npx wrangler d1 execute llama2 --remote --file=schema.sql
+   ```
+
+### Optional: R2 Storage Setup
+
+If you want to use file uploads and photo generation features, add R2 bucket:
+
+1. **Create R2 bucket** in Cloudflare Dashboard
+2. **Add to `wrangler.toml`:**
+   ```toml
+   [[r2_buckets]]
+   binding = "R2"
+   bucket_name = "your-bucket-name"
+   ```
+   Note: R2 is optional - the bot will work without it, but file upload and photo generation features will be disabled.
+
+### Deploy and Setup
+
 - `npx wrangler deploy`
-- Open this url in your browser to set your webhook `https://your-worker.username.workers.dev/SECRET_TELEGRAM_API_TOKEN?command=set`
+- **Set webhook:** Open this url in your browser to set your webhook:
+  ```
+  https://your-worker.username.workers.dev/SECRET_TELEGRAM_API_TOKEN?command=set
+  ```
+
+### Agree to Llama Model License
+
+Before using the bot, you need to agree to Meta's Llama 3.2 license:
+
+1. **Update the secret hash** in `packages/worker/src/index.ts` (line ~144):
+   ```typescript
+   const expectedHash = 'your-secret-hash-here'; // Change this to your own secret
+   ```
+
+2. **Open the agree endpoint** in your browser:
+   ```
+  https://your-worker.username.workers.dev/agree/your-secret-hash-here
+  ```
+  
+  You should see `{"success":true,"message":"Agreement sent successfully..."}` if successful.
 
 To set up GitHub actions to deploy when you push, see https://github.com/cloudflare/wrangler-action
 

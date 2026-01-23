@@ -7,7 +7,7 @@ export interface Environment {
 	SECRET_TELEGRAM_API_TOKEN3: string;
 	AI: Ai;
 	DB: D1Database;
-	R2: R2Bucket;
+	R2?: R2Bucket;
 }
 
 type promiseFunc<T> = (resolve: (result: T) => void, reject: (e?: Error) => void) => Promise<T>;
@@ -55,15 +55,79 @@ const AI_MODELS = {
 	STABLE_DIFFUSION: '@cf/stabilityai/stable-diffusion-xl-base-1.0',
 };
 
+/**
+ * Run Llama model
+ * Note: Agreement must be sent manually via /agree/ endpoint before first use
+ * @param env - Environment with AI binding
+ * @param options - Options for the AI run
+ * @returns Promise with AI response
+ */
+async function runLlama(env: Environment, options: { messages?: unknown[]; image?: unknown[]; max_tokens?: number }): Promise<unknown> {
+	// @ts-expect-error broken bindings
+	return await env.AI.run(AI_MODELS.LLAMA, options);
+}
+
 export default {
 	fetch: async (request: Request, env: Environment, ctx: ExecutionContext) => {
+		const url = new URL(request.url);
+		
+		// Endpoint for manually sending 'agree' to the Llama model
+		// Access via: https://your-worker.workers.dev/agree/abc123xyz
+		// Change 'abc123xyz' to your own secret hash
+		if (url.pathname.startsWith('/agree/') && request.method === 'GET') {
+			const providedHash = url.pathname.replace('/agree/', '');
+			const expectedHash = 'abc123xyz'; // Change this to your own secret
+			
+			if (providedHash !== expectedHash) {
+				return new Response('Unauthorized', { status: 401 });
+			}
+			
+			try {
+				console.log('Manually sending agreement to Llama model...');
+				// Use 'prompt' instead of 'messages' for agreement
+				// @ts-expect-error broken bindings
+				const result = await env.AI.run(AI_MODELS.LLAMA, { 
+					prompt: 'agree'
+				});
+				console.log('Agreement sent successfully:', result);
+				return new Response(JSON.stringify({ 
+					success: true, 
+					message: 'Agreement sent successfully to Llama model',
+					result 
+				}), {
+					headers: { 'Content-Type': 'application/json' }
+				});
+			} catch (e) {
+				console.error('Error sending agreement:', e);
+				const errorString = String(e);
+				// If error is 5016, it might mean agreement is already sent or there's an issue
+				// If it's a different error, it might mean agreement was successful but there's another issue
+				const isAgreementError = errorString.includes('5016') || errorString.includes('agree');
+				
+				return new Response(JSON.stringify({ 
+					success: !isAgreementError, 
+					message: isAgreementError 
+						? 'Agreement may already be sent, or there was an error. Try using the model - if it works, agreement is already active.'
+						: 'Error sending agreement',
+					error: String(e) 
+				}), {
+					status: isAgreementError ? 200 : 500,
+					headers: { 'Content-Type': 'application/json' }
+				});
+			}
+		}
+		
 		const tuxrobot = new TelegramBot(env.SECRET_TELEGRAM_API_TOKEN);
 		const duckduckbot = new TelegramBot(env.SECRET_TELEGRAM_API_TOKEN2);
 		const translatepartybot = new TelegramBot(env.SECRET_TELEGRAM_API_TOKEN3);
 
-		await Promise.all([
+		const botResults = await Promise.all([
 			tuxrobot
 				.on(':document', async (bot: TelegramExecutionContext) => {
+					if (!env.R2) {
+						await bot.reply('R2 storage is not configured. File upload is unavailable.');
+						return new Response('ok');
+					}
 					const fileId: string = bot.update.message?.document?.file_id ?? '';
 					const fileResponse = await bot.getFile(fileId);
 					const id = crypto.randomUUID().slice(0, 5);
@@ -138,8 +202,7 @@ export default {
 
 							try {
 								console.log('Processing text message:', prompt);
-								// @ts-expect-error broken bindings
-								const response = await env.AI.run(AI_MODELS.LLAMA, { messages });
+								const response = await runLlama(env, { messages }) as { response?: unknown };
 
 								if ('response' in response && response.response) {
 									await bot.reply(
@@ -188,11 +251,10 @@ export default {
 							try {
 								const fileResponse = await bot.getFile(fileId);
 								const blob = await fileResponse.arrayBuffer();
-								// @ts-expect-error broken bindings
-								const response = await env.AI.run(AI_MODELS.LLAMA, { 
+								const response = await runLlama(env, { 
 									messages, 
 									image: [...new Uint8Array(blob)] 
-								});
+								}) as { response?: unknown };
 
 								if ('response' in response && response.response) {
 									await bot.reply(
@@ -238,8 +300,7 @@ export default {
 							];
 
 							try {
-								// @ts-expect-error broken bindings
-								const response = await env.AI.run(AI_MODELS.LLAMA, { messages, max_tokens: 100 });
+								const response = await runLlama(env, { messages, max_tokens: 100 }) as { response?: unknown };
 
 								if ('response' in response) {
 									await bot.replyInline(
@@ -270,16 +331,14 @@ export default {
 								const messages = [{ role: 'system', content: SYSTEM_PROMPTS.SEAN }, ...messageHistory, { role: 'user', content: prompt }];
 
 								try {
-									let response;
+									let response: { response?: unknown };
 									
 									if (fileId) {
 										const fileResponse = await bot.getFile(fileId);
 										const blob = await fileResponse.arrayBuffer();
-										// @ts-expect-error broken bindings
-										response = await env.AI.run(AI_MODELS.LLAMA, { messages, image: [...new Uint8Array(blob)] });
+										response = await runLlama(env, { messages, image: [...new Uint8Array(blob)] }) as { response?: unknown };
 									} else {
-										// @ts-expect-error broken bindings
-										response = await env.AI.run(AI_MODELS.LLAMA, { messages });
+										response = await runLlama(env, { messages }) as { response?: unknown };
 									}
 
 									if ('response' in response && response.response) {
@@ -312,6 +371,10 @@ export default {
 				})
 				.on('photo', async (bot: TelegramExecutionContext) => {
 					if (bot.update_type === 'message') {
+						if (!env.R2) {
+							await bot.reply('R2 storage is not configured. Photo generation is unavailable.');
+							return new Response('ok');
+						}
 						await bot.sendTyping();
 						const prompt = bot.update.message?.text?.toString() ?? '';
 
@@ -331,7 +394,9 @@ export default {
 
 							ctx.waitUntil(
 								wrapPromise(async () => {
-									await env.R2.delete(id);
+									if (env.R2) {
+										await env.R2.delete(id);
+									}
 								}, 500),
 							);
 						} catch (e) {
@@ -387,6 +452,23 @@ export default {
 				})
 				.handle(request.clone()),
 		]);
+
+		// Check results and return the first non-ok response, or default to ok
+		// Find first successful response (not 404 and not just "ok" text)
+		for (const result of botResults) {
+			if (result.status !== 404) {
+				// Check if response is JSON or not just "ok" text
+				const contentType = result.headers.get('content-type') ?? '';
+				if (contentType.includes('application/json')) {
+					return result;
+				}
+				// Check text content for non-ok responses
+				const text = await result.clone().text().catch(() => '');
+				if (text && text !== 'ok') {
+					return result;
+				}
+			}
+		}
 
 		return new Response('ok');
 	},

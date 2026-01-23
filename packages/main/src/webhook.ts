@@ -1,4 +1,15 @@
 /**
+ * Type guard for Telegram API response
+ */
+function isTelegramResponse(data: unknown): data is { ok: boolean; result: boolean; description?: string; error_code?: number } {
+  if (typeof data !== 'object' || data === null) {
+    return false;
+  }
+  const obj = data as Record<string, unknown>;
+  return typeof obj.ok === 'boolean' && typeof obj.result === 'boolean';
+}
+
+/**
  * Webhook class for managing Telegram bot webhook configuration.
  * Handles setting up and configuring webhooks for Telegram bots.
  */
@@ -23,7 +34,7 @@ export default class Webhook {
   /**
    * Sets the webhook URL for the Telegram bot.
    *
-   * @returns Promise that resolves to the fetch response from Telegram
+   * @returns Promise that resolves to a Response with informative JSON about the webhook status
    * @throws Will throw an error if the fetch request fails
    */
   async set(): Promise<Response> {
@@ -39,10 +50,77 @@ export default class Webhook {
     });
 
     try {
-      return await fetch(`${url.toString()}?${params.toString()}`);
+      const response = await fetch(`${url.toString()}?${params.toString()}`);
+      
+      // Check content type
+      const contentType = response.headers.get('content-type') ?? '';
+      console.log('Telegram API response status:', response.status);
+      console.log('Telegram API response content-type:', contentType);
+      
+      // Get response text first to see what we're dealing with
+      const responseText = await response.text();
+      console.log('Telegram API raw response:', responseText);
+      
+      let data: unknown;
+      try {
+        data = JSON.parse(responseText);
+      } catch {
+        // If response is not JSON, return it as text
+        return new Response(JSON.stringify({
+          success: false,
+          message: 'Telegram API returned non-JSON response',
+          raw_response: responseText
+        }), {
+          status: response.status,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      
+      if (!isTelegramResponse(data)) {
+        return new Response(JSON.stringify({
+          success: false,
+          message: 'Invalid response from Telegram API',
+          received_data: data
+        }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      
+      if (data.ok) {
+        const successResponse = {
+          success: true,
+          message: 'Webhook set successfully',
+          webhook_url: this.webhook.toString(),
+          description: data.description ?? 'Webhook was set',
+          result: data.result
+        };
+        console.log('Returning success response:', JSON.stringify(successResponse));
+        return new Response(JSON.stringify(successResponse), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      } else {
+        return new Response(JSON.stringify({
+          success: false,
+          message: 'Failed to set webhook',
+          error: data.description ?? 'Unknown error',
+          error_code: data.error_code
+        }), {
+          status: response.status,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
     } catch (error) {
       console.error('Failed to set webhook:', error);
-      throw error;
+      return new Response(JSON.stringify({
+        success: false,
+        message: 'Failed to set webhook',
+        error: error instanceof Error ? error.message : String(error)
+      }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' }
+      });
     }
   }
 
